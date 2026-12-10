@@ -325,10 +325,110 @@ def end_tag(layer, t):
     d.text(((W - w) / 2, 3240), txt, font=f, fill=(255, 255, 255, int(235 * a)))
 
 
+PANEL_PATH = os.environ.get('PANEL', os.path.join(HERE, '..', 'layers', 'control_center.jpg'))
+
+
+class Panel:
+    """The user's own Control Center screenshot, edited and animated, screen-blended over the car."""
+    REF_W = 921  # coordinates below are measured on a 921px-wide screenshot
+
+    def __init__(self, path, cover):
+        im = Image.open(path).convert('RGB')
+        k = im.width / self.REF_W
+        P = lambda *v: tuple(int(x * k) for x in v)
+        d = ImageDraw.Draw(im)
+        # hide the carrier name, keep the signal bars
+        x0, y0, x1, y1 = P(160, 178, 400, 226)
+        bgc = im.getpixel(P(450, 200))
+        d.rectangle((x0, y0, x1, y1), fill=bgc)
+        # media tile: cover art into the empty art square, title instead of "Not Playing"
+        ax0, ay0, ax1, ay1 = P(510, 325, 628, 443)
+        cv = cover.resize((ax1 - ax0, ay1 - ay0))
+        m = Image.new('L', cv.size, 0)
+        ImageDraw.Draw(m).rounded_rectangle((0, 0, cv.width - 1, cv.height - 1), int(22 * k), fill=255)
+        im.paste(cv, (ax0, ay0), m)
+        tx0, ty0, tx1, ty1 = P(505, 478, 700, 522)
+        tc = im.getpixel(P(700, 470))
+        d.rectangle((tx0, ty0, tx1, ty1), fill=tc)
+        d.text(P(513, 482), 'STRYDER', font=font(int(30 * k)), fill=(255, 255, 255))
+        d.text(P(513, 517), 'drift mode', font=font(int(22 * k)), fill=(200, 200, 205))
+        # fit to the 9:16 frame (crop top/bottom, pad sides)
+        cy0, cy1 = P(0, 20)[1], min(im.height, P(0, 1850)[1])
+        im = im.crop((0, cy0, im.width, cy1))
+        s = H / im.height
+        self.s, self.ox, self.oy = s, (W - im.width * s) / 2, -cy0 * s
+        self.k = k
+        big = im.resize((int(im.width * s), H), Image.LANCZOS)
+        self.base = Image.new('RGB', (W, H), (0, 0, 0))
+        self.base.paste(big, (int(self.ox), 0))
+        # the volume slider (muted in the screenshot) and its colours
+        self.vol = self.box(668, 675, 822, 1020)
+        self.media = self.box(478, 293, 822, 640)
+        self.slider_bg = self.base.getpixel((int((self.vol[0] + self.vol[2]) / 2), int(self.vol[1] + 40)))
+
+    def box(self, x0, y0, x1, y1):
+        k, s = self.k, self.s
+        return (self.ox + x0 * k * s, self.oy + y0 * k * s, self.ox + x1 * k * s, self.oy + y1 * k * s)
+
+    def frame(self, t):
+        im = self.base.copy()
+        d = ImageDraw.Draw(im)
+        x0, y0, x1, y1 = self.vol
+        w, h = x1 - x0, y1 - y0
+        level = sum(1 for s in VOL_STEPS if t >= s) / len(VOL_STEPS)
+        for s in VOL_STEPS:
+            if s <= t < s + 0.08:
+                level -= (1 / len(VOL_STEPS)) * (1 - (t - s) / 0.08)
+        level = max(level, 0)
+        cx, icy = (x0 + x1) / 2, y1 - h * 0.19
+        if level > 0:
+            m = Image.new('L', (int(w), int(h)), 0)
+            ImageDraw.Draw(m).rounded_rectangle((0, 0, int(w) - 1, int(h) - 1), int(w / 2), fill=255)
+            f = Image.new('L', m.size, 0)
+            ImageDraw.Draw(f).rectangle((0, int(h * (1 - level)), int(w), int(h)), fill=255)
+            im.paste((250, 250, 250), (int(x0), int(y0)), Image.fromarray(np.minimum(np.asarray(m), np.asarray(f))))
+            # mute icon -> speaker icon
+            r = w * 0.26
+            col = (95, 95, 100)
+            d.rectangle((cx - r * 0.75, icy - r * 0.3, cx - r * 0.3, icy + r * 0.3), fill=col)
+            d.polygon([(cx - r * 0.3, icy - r * 0.3), (cx + r * 0.15, icy - r * 0.75), (cx + r * 0.15, icy + r * 0.75), (cx - r * 0.3, icy + r * 0.3)], fill=col)
+            for q, on in ((0.45, level > 0.3), (0.8, level > 0.65)):
+                if on:
+                    d.arc((cx + r * 0.15 - r * q, icy - r * q, cx + r * 0.15 + r * q, icy + r * q), -45, 45, fill=col, width=max(6, int(r * 0.12)))
+        return im, level
+
+    def finger(self, layer, t, level):
+        d = ImageDraw.Draw(layer)
+        # tap on the media tile
+        tt = t - 1.25
+        if 0 <= tt < 0.35:
+            b = self.media
+            cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+            r = 70 + 110 * ease(tt / 0.35)
+            d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(255, 255, 255, int(70 * (1 - tt / 0.35))))
+        # finger dragging the volume slider up
+        if 3.85 <= t < 5.62:
+            x0, y0, x1, y1 = self.vol
+            cx = (x0 + x1) / 2
+            cy = y1 - (y1 - y0) * max(level, 0.04)
+            a = ease((t - 3.85) / 0.12) * (1 - ease((t - 5.5) / 0.12))
+            d.ellipse((cx - 85, cy - 85, cx + 85, cy + 85), fill=(255, 255, 255, int(55 * a)))
+            d.ellipse((cx - 55, cy - 55, cx + 55, cy + 55), fill=(255, 255, 255, int(85 * a)))
+
+
+def panel_alpha(t):
+    if t < 1.6:
+        return ease((t - 0.1) / 0.25) * (1 - ease((t - 1.45) / 0.15))
+    if t < 3.0:
+        return 0.0
+    return ease((t - 3.0) / 0.15) * (1 - ease((t - 5.58) / 0.15))
+
+
 def final(up, banner, audio, out, times=None):
     cover = Image.open(banner).convert('RGB')
     s = min(cover.size)
     cover = cover.crop(((cover.width - 1.35 * s) / 2 + 0, 0, (cover.width - 1.35 * s) / 2 + s * 1.35, s)).resize((400, 400))
+    panel = Panel(PANEL_PATH, cover)
     rng = np.random.default_rng(1)
     grain = [(rng.standard_normal((H // 4, W // 4, 1)) * 5).astype(np.float32) for _ in range(6)]
     dec = subprocess.Popen(['ffmpeg', '-v', 'error', '-i', up, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], stdout=subprocess.PIPE)
@@ -369,9 +469,14 @@ def final(up, banner, audio, out, times=None):
         g = np.asarray(Image.fromarray(grain[n % 6][..., 0]).resize((W, H)))[..., None]
         img = img + g
         layer = Image.new('RGBA', (W, H), (0, 0, 0, 0))
-        control_center(layer, t, cover)
+        pa = panel_alpha(t)
+        if pa > 0.01:
+            pim, lvl = panel.frame(t)
+            pf = np.asarray(pim).astype(np.float32)
+            scr = 255 - (255 - img) * (255 - pf) / 255
+            img = img * (1 - pa) + scr * pa
+            panel.finger(layer, t, lvl)
         card(layer, t, cover)
-        volume(layer, t)
         end_tag(layer, t)
         la = np.asarray(layer).astype(np.float32)
         a = la[..., 3:4] / 255
