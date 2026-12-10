@@ -361,6 +361,12 @@ class Panel:
         big = im.resize((int(im.width * s), H), Image.LANCZOS)
         self.base = Image.new('RGB', (W, H), (0, 0, 0))
         self.base.paste(big, (int(self.ox), 0))
+        # pull the screenshot's dark backdrop down to black so it disappears in the screen blend
+        arr = np.asarray(self.base).astype(np.float32)
+        strip = arr[int(H * 0.08):int(H * 0.9), int(self.ox) + 8:int(self.ox) + 40]
+        bp = float(np.percentile(strip, 60))
+        arr = np.clip((arr - bp) * 255 / (255 - bp), 0, 255)
+        self.base = Image.fromarray(arr.astype(np.uint8))
         # the volume slider (muted in the screenshot) and its colours
         self.vol = self.box(668, 675, 822, 1020)
         self.media = self.box(478, 293, 822, 640)
@@ -416,12 +422,29 @@ class Panel:
             d.ellipse((cx - 55, cy - 55, cx + 55, cy + 55), fill=(255, 255, 255, int(85 * a)))
 
 
+SP, PX, PY = 0.5, 110, 190           # small panel scale and position
+VS, VX, VY = 0.75, 470, 330          # solo volume slider scale, centre x, top y
+
+
 def panel_alpha(t):
     if t < 1.6:
-        return ease((t - 0.1) / 0.25) * (1 - ease((t - 1.45) / 0.15))
-    if t < 3.0:
-        return 0.0
-    return ease((t - 3.0) / 0.15) * (1 - ease((t - 5.58) / 0.15))
+        return ease((t - 0.1) / 0.2) * (1 - ease((t - 1.45) / 0.15))
+    if 3.0 <= t < 3.7:
+        return ease((t - 3.0) / 0.15) * (1 - ease((t - 3.55) / 0.15))
+    return 0.0
+
+
+def vol_alpha(t):
+    return ease((t - 3.7) / 0.15) * (1 - ease((t - 5.58) / 0.15)) if 3.7 <= t < 5.75 else 0.0
+
+
+def screen_into(img, patch, x, y, a):
+    """Screen-blend an RGB patch (dark background drops out) into img at (x, y) with opacity a."""
+    h, w = patch.shape[:2]
+    reg = img[y:y + h, x:x + w]
+    scr = 255 - (255 - reg) * (255 - patch) / 255
+    img[y:y + h, x:x + w] = reg * (1 - a) + scr * a
+    return img
 
 
 def final(up, banner, audio, out, times=None):
@@ -452,12 +475,8 @@ def final(up, banner, audio, out, times=None):
         img = np.frombuffer(b, np.uint8).reshape(H, W, 3).astype(np.float32)
         # hook: dimmed, desaturated car under the UI; lights come on at the drop
         if t < CUTS[1]:
-            bl = min(1.0, ease(t / 0.25)) * (1 - ease((t - 5.55) / 0.2))
-            if bl > 0.01:
-                sm = Image.fromarray(img.astype(np.uint8)).resize((270, 480), Image.BILINEAR).filter(ImageFilter.GaussianBlur(9)).resize((W, H), Image.BILINEAR)
-                img = img * (1 - bl) + np.asarray(sm).astype(np.float32) * bl
             l = img.mean(2, keepdims=True)
-            img = (img * 0.55 + l * 0.45) * (0.62 + 0.08 * (t / CUTS[1]))
+            img = (img * 0.8 + l * 0.2) * (0.78 + 0.06 * (t / CUTS[1]))
         # flash on the drop, soft flash on every cut
         fl = 0.0
         for i, c in enumerate(CUTS[1:-1]):
@@ -469,14 +488,30 @@ def final(up, banner, audio, out, times=None):
         g = np.asarray(Image.fromarray(grain[n % 6][..., 0]).resize((W, H)))[..., None]
         img = img + g
         layer = Image.new('RGBA', (W, H), (0, 0, 0, 0))
-        pa = panel_alpha(t)
-        if pa > 0.01:
+        pa, va = panel_alpha(t), vol_alpha(t)
+        if pa > 0.01 or va > 0.01:
             pim, lvl = panel.frame(t)
-            pf = np.asarray(pim).astype(np.float32)
-            scr = 255 - (255 - img) * (255 - pf) / 255
-            img = img * (1 - pa) + scr * pa
-            panel.finger(layer, t, lvl)
-        card(layer, t, cover)
+            fl_layer = Image.new('RGBA', (W, H), (0, 0, 0, 0))
+            panel.finger(fl_layer, t, lvl)
+            pim = pim.convert('RGBA')
+            pim.alpha_composite(fl_layer)
+            pim = pim.convert('RGB')
+            if pa > 0.01:   # small panel, top-left, like the reference
+                cw = int(W - 2 * panel.ox)
+                small = pim.crop((int(panel.ox), 0, int(panel.ox) + cw, H)).resize((int(cw * SP), int(H * SP)), Image.LANCZOS)
+                img = screen_into(img, np.asarray(small).astype(np.float32), PX, PY, pa)
+            if va > 0.01:   # volume slider on its own, top-left
+                x0, y0, x1, y1 = [int(v) for v in panel.vol]
+                mg = 50
+                crop = pim.crop((x0 - mg, y0 - mg, x1 + mg, y1 + mg))
+                vs = crop.resize((int(crop.width * VS), int(crop.height * VS)), Image.LANCZOS)
+                img = screen_into(img, np.asarray(vs).astype(np.float32), VX - vs.width // 2, VY, va)
+        if 1.55 <= t < 3.1:   # expanded player, scaled down to the top-left like the reference
+            cl = Image.new('RGBA', (W, H), (0, 0, 0, 0))
+            card(cl, t, cover)
+            cc = cl.crop((220, 400, W - 220, 1460))
+            cc = cc.resize((int(cc.width * 0.62), int(cc.height * 0.62)), Image.LANCZOS)
+            layer.alpha_composite(cc, (PX, PY))
         end_tag(layer, t)
         la = np.asarray(layer).astype(np.float32)
         a = la[..., 3:4] / 255
