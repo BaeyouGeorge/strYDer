@@ -1,3 +1,5 @@
 shorts/stryder_short_4k.mp4 filter=lfs diff=lfs merge=lfs -text
 shorts/STRYDER_car_4K_add_song_in_app.mp4 filter=lfs diff=lfs merge=lfs -text
 shorts/STRYDER_car_4K_original_music.mp4 filter=lfs diff=lfs merge=lfs -text
+shorts/STRYDER_x_ERANGEL_4K_original_music.mp4 filter=lfs diff=lfs merge=lfs -text
+shorts/STRYDER_x_ERANGEL_4K_add_song_in_app.mp4 filter=lfs diff=lfs merge=lfs -text
